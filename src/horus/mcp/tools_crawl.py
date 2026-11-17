@@ -7,7 +7,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from horus.adapters import get_adapter
-from horus.core.crawl_plan import resolve_crawl_plan
+from horus.core.crawl_plan import resolve_crawl_plan, resolve_search_site
 from horus.core.dates import parse_since
 from horus.core.jobs import JobStatus
 from horus.mcp.formatting import crawl_params
@@ -56,7 +56,7 @@ def _unknown_job(job_id: str) -> ToolError:
 def register(server: MCPServer, state: McpState) -> None:
     @server.tool()
     async def crawl(
-        site: str,
+        site: str | None = None,
         user: str | None = None,
         url: str | None = None,
         query: str | None = None,
@@ -69,6 +69,10 @@ def register(server: MCPServer, state: McpState) -> None:
         wait_seconds: float = 45,
     ) -> dict[str, Any]:
         """Crawl a site into the local DB. Give one of user / url / query.
+
+        If `site` is omitted, the default search engine is used: serper (Google)
+        when an API key is configured, else ddg (DuckDuckGo) — so `crawl(query=...)`
+        searches the web without naming an engine.
 
         Waits up to wait_seconds (0-600). Finished → status=done with counts and
         refs (item ids or page urls). Still running → status=running with job_id;
@@ -89,6 +93,7 @@ def register(server: MCPServer, state: McpState) -> None:
         Login is never done here: if a site needs it, run `horus login <site>`
         in a terminal.
         """
+        site = site or resolve_search_site(state.settings)
         if not (user or url or query):
             raise ToolError(f"crawl needs one of user / url / query.{_params_hint(site)}")
         if not 0 <= wait_seconds <= MAX_WAIT_SECONDS:

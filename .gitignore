@@ -14,3 +14,4 @@ coverage.xml
 scripts/
 export/
 .worktrees/
+.scratch/

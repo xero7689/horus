@@ -74,6 +74,7 @@ horus crawl web --url https://example.com --output ./pages/   # 同時輸出 .md
 horus crawl web --url-list urls.txt --output ./pages/          # 批次爬取
 horus crawl serper --query "fastapi tutorial" --limit 10   # 1 credit/查（Serper API，需金鑰）
 horus crawl serper --query "..." --limit 30 --gl tw --hl zh-tw   # >10 筆 = 2 credits/查
+printf "python\nfastapi\n" | horus crawl --stdout            # 省略 site → 預設引擎（有 key serper、無 key ddg），limit 預設 10
 horus list-sites                                 # 列出可用 adapters
 horus show --site threads --limit 20             # 顯示已儲存 items
 horus pages --site web --limit 10                # 顯示已儲存 pages
@@ -254,6 +255,9 @@ uv run horus --help                    # 確認 CLI 可用
   `--limit` 預設是 **50**，裸跑 `crawl serper --query X` 會請求 `num=50` → **每查吃 2 credits**。
   要省成本請帶 `--limit 10`（adapter 在 `num>10` 時也印 stderr 警告）
 - **單次請求不跨頁**：拿單次 `num`（10–100），>100 直接 clamp 到 100
+- **預設搜尋引擎（省略 `site`）**：未指定 site 時走預設搜尋——有 `HORUS_SERPER_API_KEY`
+  走 serper、無 key fallback ddg；此路徑 `--limit` 預設 **10**（1 credit），明確指定 site
+  （含明確 `serper`）維持 **50**。fallback 只套在省略 site 的預設路徑，明確 `serper` 無 key 仍報錯
 - extra 欄位：`query`, `rank`, `snippet`, `date`, `gl`, `hl`
 - 結果品質可用 `src/horus/serp_eval.py`（overlap@k + RBO + `normalize_url`，純函式有單元測試）
   配合 `scripts/validate_serper.py`（gitignored 本機工具）比對「瀏覽器 Google vs serper」

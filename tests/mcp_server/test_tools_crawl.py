@@ -83,6 +83,37 @@ class _BadUrlList(SiteAdapter):
         raise IsADirectoryError("[Errno 21] Is a directory: '/tmp'")
 
 
+class _SearchEngine(SiteAdapter):
+    """Minimal http-mode engine that tags its result with its own site_id, so a
+    default-engine test can tell which engine ran."""
+
+    display_name = "Search Engine"
+    login_url = ""
+    requires_login = False
+    has_http_mode = True
+
+    def get_urls(self, **kwargs: Any) -> list[str]:
+        return []
+
+    async def fetch_items(self, **kwargs: Any) -> list[ScrapedItem]:
+        return [
+            ScrapedItem(
+                id=f"{type(self).site_id}-r0",
+                site_id=type(self).site_id,
+                url="https://e.com/x",
+                timestamp=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        ]
+
+
+class _Serper(_SearchEngine):
+    site_id = "serper"
+
+
+class _Ddg(_SearchEngine):
+    site_id = "ddg"
+
+
 @pytest.fixture(autouse=True)
 def fake_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeSearch.gate = None
@@ -93,6 +124,8 @@ def fake_registry(monkeypatch: pytest.MonkeyPatch) -> None:
         "fake_login": _NeedsLogin,
         "fake_bad": _BadUrlList,
         "fake_user": _NeedsUser,
+        "serper": _Serper,
+        "ddg": _Ddg,
     }
 
     def fake_get_adapter(site: str) -> type[SiteAdapter]:
@@ -146,6 +179,20 @@ async def test_missing_inputs_lists_params(client) -> None:
 
 async def test_unknown_site(client) -> None:
     assert "Unknown site" in await call_error(client, "crawl", site="nope", query="q")
+
+
+async def test_default_engine_without_key_uses_ddg(client, state: McpState) -> None:
+    state.settings.serper_api_key = None
+    res = await call(client, "crawl", query="q")
+    assert res["status"] == "done"
+    assert res["refs"] == ["ddg-r0"]
+
+
+async def test_default_engine_with_key_uses_serper(client, state: McpState) -> None:
+    state.settings.serper_api_key = "k"
+    res = await call(client, "crawl", query="q")
+    assert res["status"] == "done"
+    assert res["refs"] == ["serper-r0"]
 
 
 async def test_non_value_error_from_plan_names_the_cause(client) -> None:

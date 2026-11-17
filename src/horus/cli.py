@@ -12,7 +12,7 @@ from rich.table import Table
 from horus.adapters import get_adapter, list_adapters
 from horus.config import Settings
 from horus.core.browser import BaseBrowser
-from horus.core.crawl_plan import resolve_crawl_plan
+from horus.core.crawl_plan import resolve_crawl_plan, resolve_search_site
 from horus.core.dates import parse_since
 from horus.core.orchestrator import CrawlOrchestrator, CrawlOutcome
 from horus.core.scraper import BaseScraper
@@ -119,16 +119,17 @@ async def _login(site: str, output_override: str | None) -> None:
 
 
 @main.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
-@click.argument("site")
+@click.argument("site", required=False, default=None)
 @click.option(
     "--since", "-s", default=None, help="Only fetch items newer than this date (YYYY-MM-DD)"
 )  # noqa: E501
 @click.option(
     "--limit",
     "-n",
-    default=50,
+    default=None,
     type=click.IntRange(min=0),
-    help="Max items per target (0 = unlimited)",
+    help="Max items per target (0 = unlimited). Default 10 for a bare search "
+    "(no site), 50 otherwise.",
 )
 @click.option("--no-state", is_flag=True, help="Ignore saved login state")
 @click.option(
@@ -137,9 +138,9 @@ async def _login(site: str, output_override: str | None) -> None:
 @click.option("--stdout", is_flag=True, help="Print results as JSONL to stdout")
 @click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
 def crawl(
-    site: str,
+    site: str | None,
     since: str | None,
-    limit: int,
+    limit: int | None,
     no_state: bool,
     output: str | None,
     stdout: bool,
@@ -147,9 +148,16 @@ def crawl(
 ) -> None:  # noqa: E501
     """Crawl a site using its adapter.
 
+    Omit the site to search the web: the default engine is serper (Google) when
+    HORUS_SERPER_API_KEY is set, else ddg (DuckDuckGo), with limit defaulting to
+    10 (one credit) on that path. The query for a bare search comes from stdin
+    (`--query` collides with the positional site, so it cannot be a bare-search
+    input).
+
     Pass adapter-specific options after the site name:
 
     \b
+    echo "python" | horus crawl --stdout
     horus crawl threads --user @someone
     horus crawl threads --user @someone --mode replies
     horus crawl web --url https://example.com --output ./pages/
@@ -178,9 +186,9 @@ class _ConsoleReporter:
 
 
 async def _crawl(
-    site: str,
+    site: str | None,
     since_str: str | None,
-    limit: int,
+    limit: int | None,
     no_state: bool,
     output: str | None,
     emit_stdout: bool,
@@ -190,6 +198,12 @@ async def _crawl(
     storage = _get_storage(settings)
 
     kwargs = _parse_extra_args(extra_args)
+    # A bare search (no site) routes to the default engine: serper when a key is
+    # set, else ddg. limit defaults to 10 on that path (one credit), 50 otherwise.
+    site_omitted = site is None
+    site = site or resolve_search_site(settings)
+    if limit is None:
+        limit = 10 if site_omitted else 50
     try:
         plan = resolve_crawl_plan(site, kwargs, settings, use_saved_state=not no_state)
     except ValueError as e:
