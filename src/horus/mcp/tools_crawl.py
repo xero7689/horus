@@ -93,6 +93,13 @@ def register(server: MCPServer, state: McpState) -> None:
         Login is never done here: if a site needs it, run `horus login <site>`
         in a terminal.
         """
+        if site is None and not query:
+            # Without a site this is a web search, which needs a query; a user/url
+            # crawl without a site would otherwise fail later as "ddg requires --query".
+            raise ToolError(
+                "site omitted: the default web search needs `query`. "
+                "To crawl a user or url, pass site (see list_sites)."
+            )
         site = site or resolve_search_site(state.settings)
         if not (user or url or query):
             raise ToolError(f"crawl needs one of user / url / query.{_params_hint(site)}")

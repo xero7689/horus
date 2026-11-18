@@ -22,6 +22,11 @@ def env_files() -> tuple[Path, Path]:
     return (base / ".env", Path(".env"))
 
 
+def env_files_label() -> str:
+    """The searched `.env` files joined for a "key not found in ..." message."""
+    return " or ".join(str(path) for path in env_files())
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="HORUS_",

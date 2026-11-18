@@ -18,7 +18,7 @@ import httpx
 
 from horus.adapters._io import read_stdin_lines, stable_item_id
 from horus.adapters.base import SiteAdapter
-from horus.config import Settings, env_files
+from horus.config import Settings, env_files_label
 from horus.models import ScrapedItem
 
 _SERPER_URL = "https://google.serper.dev/search"
@@ -109,8 +109,8 @@ class SerperAdapter(SiteAdapter):
     async def fetch_items(self, **kwargs: Any) -> list[ScrapedItem]:
         queries = self._read_queries(**kwargs)
         # Limit semantics: absent → 10 (1 credit); 0 → 100 ("unlimited", Serper hard cap);
-        # otherwise clamp to 100. NOTE: via CLI the default is 50 (cli.py:119), so a bare
-        # `crawl serper --query X` requests num=50 → costs 2 credits. Pass --limit 10 for 1 credit.
+        # otherwise clamp to 100. The CLI defaults to 50 when the site is named, so
+        # `crawl serper --query X` costs 2 credits; pass --limit 10 for 1.
         raw = kwargs.get("limit")
         if raw is None:
             requested = 10
@@ -134,7 +134,7 @@ class SerperAdapter(SiteAdapter):
         if not api_key:
             # Name the files that were searched: the usual cause is running the
             # global CLI from a directory whose .env is not the one holding the key.
-            searched = " or ".join(str(path) for path in env_files())
+            searched = env_files_label()
             raise ValueError(
                 "serper adapter requires HORUS_SERPER_API_KEY env var. "
                 f"Not found in the process env, {searched}. "

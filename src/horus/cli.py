@@ -10,7 +10,7 @@ from rich.console import Console
 from rich.table import Table
 
 from horus.adapters import get_adapter, list_adapters
-from horus.config import Settings
+from horus.config import Settings, env_files_label
 from horus.core.browser import BaseBrowser
 from horus.core.crawl_plan import resolve_crawl_plan, resolve_search_site
 from horus.core.dates import parse_since
@@ -150,13 +150,12 @@ def crawl(
 
     Omit the site to search the web: the default engine is serper (Google) when
     HORUS_SERPER_API_KEY is set, else ddg (DuckDuckGo), with limit defaulting to
-    10 (one credit) on that path. The query for a bare search comes from stdin
-    (`--query` collides with the positional site, so it cannot be a bare-search
-    input).
+    10 (one credit) on that path. The query comes from --query or stdin.
 
     Pass adapter-specific options after the site name:
 
     \b
+    horus crawl --query "python" --stdout
     echo "python" | horus crawl --stdout
     horus crawl threads --user @someone
     horus crawl threads --user @someone --mode replies
@@ -164,6 +163,11 @@ def crawl(
     horus crawl ddg --query "python" --stdout | jq '.url'
     echo "https://example.com" | horus crawl web --stdout
     """
+    # Click workaround: with ignore_unknown_options a leading `--query X` lands in
+    # the positional site. No site name starts with "-", so hand it back.
+    if site is not None and site.startswith("-"):
+        extra_args = (site, *extra_args)
+        site = None
     asyncio.run(_crawl(site, since, limit, no_state, output, stdout, extra_args))
 
 
@@ -202,6 +206,11 @@ async def _crawl(
     # set, else ddg. limit defaults to 10 on that path (one credit), 50 otherwise.
     site_omitted = site is None
     site = site or resolve_search_site(settings)
+    if site_omitted and site == "ddg":
+        console.print(
+            f"[dim]No HORUS_SERPER_API_KEY in the process env, {env_files_label()}; "
+            "searching with ddg.[/dim]"
+        )
     if limit is None:
         limit = 10 if site_omitted else 50
     try:
