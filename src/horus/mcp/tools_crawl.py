@@ -7,7 +7,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from horus.adapters import get_adapter
-from horus.core.crawl_plan import resolve_crawl_plan
+from horus.core.crawl_plan import resolve_crawl_plan, resolve_search_site
 from horus.core.dates import parse_since
 from horus.core.jobs import JobStatus
 from horus.mcp.formatting import crawl_params
@@ -56,7 +56,7 @@ def _unknown_job(job_id: str) -> ToolError:
 def register(server: MCPServer, state: McpState) -> None:
     @server.tool()
     async def crawl(
-        site: str,
+        site: str | None = None,
         user: str | None = None,
         url: str | None = None,
         query: str | None = None,
@@ -70,14 +70,18 @@ def register(server: MCPServer, state: McpState) -> None:
     ) -> dict[str, Any]:
         """Crawl a site into the local DB. Give one of user / url / query.
 
+        If `site` is omitted, the default search engine is used: serper (Google)
+        when an API key is configured, else ddg (DuckDuckGo) — so `crawl(query=...)`
+        searches the web without naming an engine.
+
         Waits up to wait_seconds (0-600). Finished → status=done with counts and
         refs (item ids or page urls). Still running → status=running with job_id;
         poll crawl_status.
 
         limit caps items per profile/post (0 = unlimited; a stop threshold, the
-        last batch is kept whole). Web pages are not limited by it. For serper,
-        limit is the number of results requested (10-100); limit > 10 costs 2
-        credits per query instead of 1.
+        last batch is kept whole). Web pages are not limited by it. For ddg it
+        caps results per query. For serper, limit is the number of results
+        requested (10-100); limit > 10 costs 2 credits per query instead of 1.
 
         since (YYYY-MM-DD) applies to every scrolled URL (profiles, X statuses);
         threads / instagram single-post URLs ignore it. If omitted, each profile
@@ -89,6 +93,15 @@ def register(server: MCPServer, state: McpState) -> None:
         Login is never done here: if a site needs it, run `horus login <site>`
         in a terminal.
         """
+        site = site or None  # clients may send "" for an omitted optional param
+        if site is None and not query:
+            # Without a site this is a web search, which needs a query; a user/url
+            # crawl without a site would otherwise fail later as "ddg requires --query".
+            raise ToolError(
+                "site omitted: the default web search needs `query`. "
+                "To crawl a user or url, pass site (see list_sites)."
+            )
+        site = site or resolve_search_site(state.settings)
         if not (user or url or query):
             raise ToolError(f"crawl needs one of user / url / query.{_params_hint(site)}")
         if not 0 <= wait_seconds <= MAX_WAIT_SECONDS:

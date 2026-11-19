@@ -75,12 +75,17 @@ class DuckDuckGoAdapter(SiteAdapter):
     # --- HTTP mode ---
 
     async def fetch_items(self, **kwargs: Any) -> list[ScrapedItem]:
-        """POST search queries to DDG HTML endpoint, parse results."""
+        """POST search queries to DDG HTML endpoint, parse results.
+
+        `limit` caps results per query (0 or absent = everything on the page).
+        """
         queries = self._read_queries(**kwargs)
+        limit = int(kwargs.get("limit") or 0)
         items: list[ScrapedItem] = []
         for query in queries:
             html = self._fetch_html(query)
-            items.extend(self.parse_html(html, query=query))
+            results = self.parse_html(html, query=query)
+            items.extend(results[: limit or None])
         return items
 
     def _fetch_html(self, query: str) -> str:

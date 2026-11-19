@@ -193,3 +193,28 @@ class TestParseHtml:
         adapter = DuckDuckGoAdapter()
         items = adapter.parse_html(_SAMPLE_HTML, query="python crawler")
         assert items[1].url == "https://scrapy.org/"
+
+
+# ---------------------------------------------------------------------------
+# fetch_items: limit
+# ---------------------------------------------------------------------------
+
+
+class TestFetchItemsLimit:
+    """limit caps results per query, like serper's num (0 = unlimited)."""
+
+    @pytest.fixture
+    def adapter(self, monkeypatch: pytest.MonkeyPatch) -> DuckDuckGoAdapter:
+        a = DuckDuckGoAdapter()
+        monkeypatch.setattr(a, "_fetch_html", lambda query: _SAMPLE_HTML)
+        return a
+
+    async def test_limit_caps_results_per_query(self, adapter: DuckDuckGoAdapter) -> None:
+        items = await adapter.fetch_items(query="python", limit=1)
+        assert [i.url for i in items] == ["https://www.example.com/python-crawler"]
+
+    @pytest.mark.parametrize("kwargs", [{"limit": 0}, {}], ids=["zero", "absent"])
+    async def test_zero_or_absent_limit_keeps_all(
+        self, adapter: DuckDuckGoAdapter, kwargs: dict[str, int]
+    ) -> None:
+        assert len(await adapter.fetch_items(query="python", **kwargs)) == 2
