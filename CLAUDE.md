@@ -260,7 +260,8 @@ uv run horus --help                    # 確認 CLI 可用
   未指定 site 時走預設搜尋——有 `HORUS_SERPER_API_KEY` 走 serper、無 key fallback ddg
   （CLI 會在 stderr 說明沒找到金鑰）；此路徑 `--limit` 預設 **10**（serper 1 credit、ddg 每查最多 10 筆），
   明確指定 site（含明確 `serper`）維持 **50**。fallback 只套在省略 site 的預設路徑，明確 `serper`
-  無 key 仍報錯。省略 site 一定要給 query：CLI 用 `--query` 或 stdin；MCP 只給 url／user 會直接報錯要求指定 site
+  無 key 仍報錯。省略 site 一定要給 query：CLI 用 `--query` 或 stdin；MCP 只給 url／user 會直接報錯要求指定 site。
+  CLI 的 site 要寫在最前面：`crawl --query x serper` 報 usage error，不會默默把 `serper` 丟掉改走預設引擎
 - extra 欄位：`query`, `rank`, `snippet`, `date`, `gl`, `hl`
 - 結果品質可用 `src/horus/serp_eval.py`（overlap@k + RBO + `normalize_url`，純函式有單元測試）
   配合 `scripts/validate_serper.py`（gitignored 本機工具）比對「瀏覽器 Google vs serper」

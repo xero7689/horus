@@ -82,4 +82,34 @@ def test_bare_search_accepts_query_flag(monkeypatch, tmp_path, args, limit) -> N
     assert m.call_args.kwargs.get("query") == "python"
     assert m.call_args.kwargs.get("limit") == limit
     # The ddg fallback names the missing key, so a cwd without .env is diagnosable.
-    assert "HORUS_SERPER_API_KEY" in result.output
+    # It goes to stderr so `--stdout` JSONL stays clean.
+    assert "HORUS_SERPER_API_KEY" in result.stderr
+    assert "HORUS_SERPER_API_KEY" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--query", "x", "serper"], ["--user", "@x", "threads"]],
+    ids=["query-then-site", "user-then-site"],
+)
+def test_site_after_options_is_a_usage_error(monkeypatch, tmp_path, args) -> None:
+    """A site written after the options must not be dropped and rerouted to ddg."""
+    _no_key_env(monkeypatch, tmp_path)
+    result, m = _invoke_ddg(["crawl", *args])
+    assert result.exit_code == 2, result.output
+    assert "Put the site first" in result.output
+    assert not m.called
+
+
+def test_empty_site_is_a_bare_search(monkeypatch, tmp_path) -> None:
+    """`horus crawl "$SITE"` with SITE unset searches at the bare-search limit."""
+    monkeypatch.setenv("HORUS_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("HORUS_SERPER_API_KEY", "k")
+    runner = CliRunner()
+    with patch(
+        "horus.adapters.serper.SerperAdapter.fetch_items",
+        new=AsyncMock(return_value=[]),
+    ) as m:
+        result = runner.invoke(main, ["crawl", "", "--query", "x"])
+    assert result.exit_code == 0, result.output
+    assert m.call_args.kwargs.get("limit") == 10

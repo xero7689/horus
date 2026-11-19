@@ -195,10 +195,13 @@ async def test_default_engine_with_key_uses_serper(client, state: McpState) -> N
     assert res["refs"] == ["serper-r0"]
 
 
-async def test_default_engine_without_query_asks_for_site(client, state: McpState) -> None:
+@pytest.mark.parametrize("site_arg", [{}, {"site": ""}], ids=["absent", "empty"])
+async def test_default_engine_without_query_asks_for_site(
+    client, state: McpState, site_arg: dict[str, str]
+) -> None:
     """Omitting site with a url/user is a missing site, not a search without a query."""
     state.settings.serper_api_key = None
-    err = await call_error(client, "crawl", url="https://example.com")
+    err = await call_error(client, "crawl", url="https://example.com", **site_arg)
     assert "site" in err and "query" in err
     assert "ddg adapter" not in err
     assert state.jobs.list_jobs() == []

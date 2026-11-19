@@ -45,13 +45,21 @@ def _parse_extra_args(extra_args: tuple[str, ...]) -> dict[str, str]:
 
     A bare flag (followed by another `--` token or nothing) becomes `"true"`.
     Extra leading dashes are dropped, so `---mode=x` reads as `--mode=x`.
+    Tokens that are neither an option nor its value are ignored.
     """
+    return _split_extra_args(extra_args)[0]
+
+
+def _split_extra_args(extra_args: tuple[str, ...]) -> tuple[dict[str, str], list[str]]:
+    """Like `_parse_extra_args`, but also return the ignored stray tokens."""
     result: dict[str, str] = {}
+    strays: list[str] = []
     i = 0
     while i < len(extra_args):
         token = extra_args[i]
         i += 1
         if not token.startswith("--"):
+            strays.append(token)
             continue
         name, sep, value = token.lstrip("-").partition("=")
         key = name.replace("-", "_")
@@ -62,7 +70,7 @@ def _parse_extra_args(extra_args: tuple[str, ...]) -> dict[str, str]:
             i += 1
         else:
             result[key] = "true"
-    return result
+    return result, strays
 
 
 @click.group()
@@ -163,11 +171,20 @@ def crawl(
     horus crawl ddg --query "python" --stdout | jq '.url'
     echo "https://example.com" | horus crawl web --stdout
     """
+    site = site or None  # an empty site (e.g. an unset "$SITE") means omitted
     # Click workaround: with ignore_unknown_options a leading `--query X` lands in
     # the positional site. No site name starts with "-", so hand it back.
     if site is not None and site.startswith("-"):
         extra_args = (site, *extra_args)
         site = None
+        # A site written after the options (`--query x serper`) would otherwise
+        # be dropped and the request silently rerouted to the default engine.
+        _, strays = _split_extra_args(extra_args)
+        if strays:
+            raise click.UsageError(
+                f"Unexpected {strays[0]!r} after the options. "
+                "Put the site first: horus crawl <site> --query ..."
+            )
     asyncio.run(_crawl(site, since, limit, no_state, output, stdout, extra_args))
 
 

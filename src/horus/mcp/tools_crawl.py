@@ -79,9 +79,9 @@ def register(server: MCPServer, state: McpState) -> None:
         poll crawl_status.
 
         limit caps items per profile/post (0 = unlimited; a stop threshold, the
-        last batch is kept whole). Web pages are not limited by it. For serper,
-        limit is the number of results requested (10-100); limit > 10 costs 2
-        credits per query instead of 1.
+        last batch is kept whole). Web pages are not limited by it. For ddg it
+        caps results per query. For serper, limit is the number of results
+        requested (10-100); limit > 10 costs 2 credits per query instead of 1.
 
         since (YYYY-MM-DD) applies to every scrolled URL (profiles, X statuses);
         threads / instagram single-post URLs ignore it. If omitted, each profile
@@ -93,6 +93,7 @@ def register(server: MCPServer, state: McpState) -> None:
         Login is never done here: if a site needs it, run `horus login <site>`
         in a terminal.
         """
+        site = site or None  # clients may send "" for an omitted optional param
         if site is None and not query:
             # Without a site this is a web search, which needs a query; a user/url
             # crawl without a site would otherwise fail later as "ddg requires --query".
