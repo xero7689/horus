@@ -12,8 +12,7 @@ from horus.core.dates import parse_since
 from horus.core.jobs import JobStatus
 from horus.mcp.formatting import crawl_params
 from horus.mcp.state import McpState, format_job_error, job_payload
-
-MAX_WAIT_SECONDS = 600
+from horus.mcp.url_guard import ensure_public_url
 
 
 def build_adapter_kwargs(
@@ -53,7 +52,88 @@ def _unknown_job(job_id: str) -> ToolError:
     )
 
 
+async def _start_crawl(
+    state: McpState,
+    *,
+    site: str | None,
+    kwargs: dict[str, str],
+    limit: int,
+    since: str | None,
+    wait_seconds: float,
+) -> dict[str, Any]:
+    """Validate, submit and wait: the body shared by both `crawl` tool variants."""
+    query = kwargs.get("query")
+    site = site or None  # clients may send "" for an omitted optional param
+    if site is None and not query:
+        # Without a site this is a web search, which needs a query; a user/url
+        # crawl without a site would otherwise fail later as "ddg requires --query".
+        raise ToolError(
+            "site omitted: the default web search needs `query`. "
+            "To crawl a user or url, pass site (see list_sites)."
+        )
+    site = site or resolve_search_site(state.settings)
+    if not state.policy.allows(site):
+        allowed = ", ".join(sorted(state.policy.allowed_sites or ()))
+        raise ToolError(f"{site} is not available here. Sites you can crawl: {allowed}.")
+    if not (kwargs.get("user") or kwargs.get("url") or query):
+        raise ToolError(f"crawl needs one of user / url / query.{_params_hint(site)}")
+    if not 0 <= wait_seconds <= state.policy.max_wait_seconds:
+        raise ToolError(f"wait_seconds must be between 0 and {state.policy.max_wait_seconds:g}.")
+    if limit < 0:
+        raise ToolError("limit must be >= 0 (0 = unlimited).")
+    try:
+        since_dt = parse_since(since) if since else None
+    except ValueError as e:
+        raise ToolError(f"Invalid since: {e}") from e
+    url = kwargs.get("url")
+    if state.policy.guard_urls and url:
+        try:
+            await ensure_public_url(url)
+        except ValueError as e:
+            raise ToolError(str(e)) from e
+    busy = state.running_job_for(site)
+    if busy is not None:
+        raise ToolError(
+            f"A {site} crawl is already running as job {busy.job_id}; "
+            "poll crawl_status or crawl_cancel it first."
+        )
+
+    try:
+        plan = resolve_crawl_plan(site, kwargs, state.settings)
+    except ValueError as e:
+        # Adapter messages name CLI flags (--user); add the MCP param names.
+        raise ToolError(f"{e}{_params_hint(site)}") from e
+    except Exception as e:
+        # Adapters can raise anything from get_urls (e.g. IsADirectoryError);
+        # name the cause instead of the SDK's generic "Error executing tool".
+        raise ToolError(f"{type(e).__name__}: {e}") from e
+    if plan.login_state_missing:
+        raise ToolError(
+            f"{site} requires login and no saved login state was found. "
+            f"Run `horus login {site}` in a terminal first."
+        )
+
+    job = state.jobs.submit(plan, kwargs, limit=limit, since=since_dt)
+    assert job.task is not None
+    # asyncio.wait, not wait_for: on timeout the crawl must keep running.
+    await asyncio.wait({job.task}, timeout=wait_seconds)
+    if job.status == JobStatus.FAILED:
+        raise ToolError(
+            f"{format_job_error(job) or 'crawl failed'} (job {job.job_id}, "
+            f"{job.items_new} new items stored; see crawl_status)"
+        )
+    return job_payload(job)
+
+
 def register(server: MCPServer, state: McpState) -> None:
+    if state.policy.restricted:
+        _register_restricted_crawl(server, state)
+    else:
+        _register_full_crawl(server, state)
+    _register_job_tools(server, state)
+
+
+def _register_full_crawl(server: MCPServer, state: McpState) -> None:
     @server.tool()
     async def crawl(
         site: str | None = None,
@@ -93,32 +173,6 @@ def register(server: MCPServer, state: McpState) -> None:
         Login is never done here: if a site needs it, run `horus login <site>`
         in a terminal.
         """
-        site = site or None  # clients may send "" for an omitted optional param
-        if site is None and not query:
-            # Without a site this is a web search, which needs a query; a user/url
-            # crawl without a site would otherwise fail later as "ddg requires --query".
-            raise ToolError(
-                "site omitted: the default web search needs `query`. "
-                "To crawl a user or url, pass site (see list_sites)."
-            )
-        site = site or resolve_search_site(state.settings)
-        if not (user or url or query):
-            raise ToolError(f"crawl needs one of user / url / query.{_params_hint(site)}")
-        if not 0 <= wait_seconds <= MAX_WAIT_SECONDS:
-            raise ToolError(f"wait_seconds must be between 0 and {MAX_WAIT_SECONDS}.")
-        if limit < 0:
-            raise ToolError("limit must be >= 0 (0 = unlimited).")
-        try:
-            since_dt = parse_since(since) if since else None
-        except ValueError as e:
-            raise ToolError(f"Invalid since: {e}") from e
-        busy = state.running_job_for(site)
-        if busy is not None:
-            raise ToolError(
-                f"A {site} crawl is already running as job {busy.job_id}; "
-                "poll crawl_status or crawl_cancel it first."
-            )
-
         kwargs = build_adapter_kwargs(
             user=user,
             url=url,
@@ -128,32 +182,41 @@ def register(server: MCPServer, state: McpState) -> None:
             gl=gl,
             hl=hl,
         )
-        try:
-            plan = resolve_crawl_plan(site, kwargs, state.settings)
-        except ValueError as e:
-            # Adapter messages name CLI flags (--user); add the MCP param names.
-            raise ToolError(f"{e}{_params_hint(site)}") from e
-        except Exception as e:
-            # Adapters can raise anything from get_urls (e.g. IsADirectoryError);
-            # name the cause instead of the SDK's generic "Error executing tool".
-            raise ToolError(f"{type(e).__name__}: {e}") from e
-        if plan.login_state_missing:
-            raise ToolError(
-                f"{site} requires login and no saved login state was found. "
-                f"Run `horus login {site}` in a terminal first."
-            )
+        return await _start_crawl(
+            state, site=site, kwargs=kwargs, limit=limit, since=since, wait_seconds=wait_seconds
+        )
 
-        job = state.jobs.submit(plan, kwargs, limit=limit, since=since_dt)
-        assert job.task is not None
-        # asyncio.wait, not wait_for: on timeout the crawl must keep running.
-        await asyncio.wait({job.task}, timeout=wait_seconds)
-        if job.status == JobStatus.FAILED:
-            raise ToolError(
-                f"{format_job_error(job) or 'crawl failed'} (job {job.job_id}, "
-                f"{job.items_new} new items stored; see crawl_status)"
-            )
-        return job_payload(job)
 
+def _register_restricted_crawl(server: MCPServer, state: McpState) -> None:
+    @server.tool(name="crawl")
+    async def crawl_restricted(
+        site: str | None = None,
+        url: str | None = None,
+        query: str | None = None,
+        limit: int = 10,
+        gl: str | None = None,
+        hl: str | None = None,
+        wait_seconds: float = 45,
+    ) -> dict[str, Any]:
+        """Search the web, or fetch one public web page, into the local DB.
+
+        Search: give `query`; omit `site` to use the default engine (serper =
+        Google if configured, else ddg). limit = results per query; for serper,
+        limit > 10 costs 2 credits. Fetch a page: site="web" and `url`.
+
+        Waits up to wait_seconds (0-120). status=done → refs (item ids or page
+        urls); status=running → poll crawl_status(job_id). Read results with
+        search / show / get_item / get_page.
+        """
+        kwargs = build_adapter_kwargs(
+            user=None, url=url, query=query, mode=None, with_comments=False, gl=gl, hl=hl
+        )
+        return await _start_crawl(
+            state, site=site, kwargs=kwargs, limit=limit, since=None, wait_seconds=wait_seconds
+        )
+
+
+def _register_job_tools(server: MCPServer, state: McpState) -> None:
     @server.tool()
     async def crawl_status(job_id: str) -> dict[str, Any]:
         """Status, live counts, refs, last 20 log lines and error of a crawl job."""

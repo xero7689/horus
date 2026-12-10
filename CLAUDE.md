@@ -26,9 +26,12 @@ src/horus/
 │   ├── jobs.py         # JobManager（背景爬取工作；serve 的 CrawlerManager 包在外層只做 SSE；serve/mcp 使用）
 │   ├── dates.py        # parse_since（cli/serve/mcp 共用，raises ValueError）
 │   └── storage.py      # HorusStorage（SQLite + FTS5；items + pages 兩張表）
-├── mcp/                # `horus mcp`：stdio MCP server（官方 SDK v2 MCPServer）
+├── mcp/                # `horus mcp`：MCP server（官方 SDK v2 MCPServer），stdio 或 streamable HTTP
 │   ├── server.py       # build_server / run_stdio（disable_stdin → 跑 stdio → finally 取消背景工作）
-│   ├── state.py        # McpState（共用 storage + JobManager + 同站一次一個）、job_payload
+│   ├── http.py         # run_http / build_http_app（只綁 127.0.0.1、Bearer token、Host 白名單加 host.docker.internal）
+│   ├── policy.py       # CrawlPolicy：UNRESTRICTED（stdio）/ HTTP_POLICY（只開 ddg/serper/web、wait 上限 120、檢查 URL）
+│   ├── url_guard.py    # ensure_public_url：解析後的位址必須是公開位址（擋 loopback/私網/CGNAT/link-local）
+│   ├── state.py        # McpState（共用 storage + JobManager + 同站一次一個 + policy）、job_payload
 │   ├── tools_query.py  # list_sites, search, show, get_item, pages, get_page, stats
 │   ├── tools_crawl.py  # crawl（等 wait_seconds 後轉背景）, crawl_status, crawl_cancel
 │   └── formatting.py   # model → JSON dict（文字預覽截斷、crawl 參數改名）
@@ -85,6 +88,7 @@ horus export --site threads --format csv -o out.csv
 horus export --site web --format markdown --output ./export/  # 從 DB 匯出 .md 檔
 horus stats                                      # 統計資訊
 horus mcp                                        # stdio MCP server，給 agent 用
+horus mcp --transport http                       # streamable HTTP，127.0.0.1:47821/mcp，需 HORUS_MCP_TOKEN（給 Open WebUI）
 ```
 
 ## 開發規範
@@ -124,6 +128,14 @@ horus mcp                                        # stdio MCP server，給 agent 
   stdio 紀律：stdin 由 `disable_stdin()` 關閉（adapter 不會把協定訊息當 URL 清單讀）；MCP 路徑上
   沒有任何輸出寫到 stdout，stdout 只放協定訊息（只有 login 會 print 到 stdout，MCP 不開放 login）。
   背景工作跟著 server 程序，agent 關掉就中斷
+- **MCP HTTP 模式（`horus mcp --transport http`）**：給起不了本機程序的 client（OrbStack 容器裡的
+  Open WebUI 經 `host.docker.internal` 連進來）。寫死綁 127.0.0.1、沒有 host 選項；缺
+  `HORUS_MCP_TOKEN` 就拒絕啟動，每個請求都要 Bearer token。SDK 綁 127.0.0.1 會自動開 DNS rebinding
+  檢查且只放行 loopback 名稱，所以 `http.py` 自己傳 `TransportSecuritySettings` 加上
+  `host.docker.internal:*`。crawl 走 `HTTP_POLICY`：只開不用登入的 ddg/serper/web、另一份精簡
+  schema（沒有 user/mode/since/with_comments）、`wait_seconds` 上限 120（Open WebUI 的 httpx 讀取逾時
+  300 秒）、`url` 先過 `ensure_public_url`（只檢查第一個網址，redirect 到內網擋不到）。
+  `stateless_http=True`：Open WebUI 每次聊天請求都重連，job 狀態放在程序層級的 McpState
 - **ScrapedItem.extra**：site-specific 欄位存 JSON dict，避免多表 migration
 - **機密遮蔽**：Click 會收下任何未知的 `--key value`，使用者手打的金鑰會混進 kwargs。凡是把 kwargs
   寫進紀錄或對外輸出（`crawl_log`、serve job API）都要先過 `core/redaction.py` 的 `mask_secrets()`；
@@ -151,6 +163,7 @@ HORUS_SCROLL_DELAY_MAX=8.0
 HORUS_REQUEST_JITTER=2.0
 HORUS_MAX_PAGES=50
 HORUS_SERPER_API_KEY=...        # Serper.dev Google Search API key（env-only）
+HORUS_MCP_TOKEN=...             # `horus mcp --transport http` 的 Bearer token（env-only，沒設就不啟動）
 ```
 
 ## 開發指令
