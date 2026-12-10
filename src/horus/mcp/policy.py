@@ -4,6 +4,13 @@ stdio serves a trusted local agent (Claude Code), so it gets everything. The
 http transport serves Open WebUI, where a small local model drives the tools and
 crawled pages can steer it: it only gets login-free sites, a URL guard against
 reaching internal services, and a wait cap below Open WebUI's 300 s read timeout.
+
+The policy only bounds `crawl` and `list_sites`. The query tools always see
+the whole database, including content crawled under a login — deliberate, so
+Open WebUI can query previously stored data. A crawled page can also carry a
+prompt injection that tricks the model into reading that content and sending
+it out through `crawl` parameters; the URL guard cannot stop a legitimate
+public destination.
 """
 
 from dataclasses import dataclass

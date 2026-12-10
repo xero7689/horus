@@ -136,6 +136,11 @@ horus mcp --transport http                       # streamable HTTP，127.0.0.1:4
   schema（沒有 user/mode/since/with_comments）、`wait_seconds` 上限 120（Open WebUI 的 httpx 讀取逾時
   300 秒）、`url` 先過 `ensure_public_url`（只檢查第一個網址，redirect 到內網擋不到）。
   `stateless_http=True`：Open WebUI 每次聊天請求都重連，job 狀態放在程序層級的 McpState
+- **HTTP 模式的查詢工具不受 policy 限制**：policy 只擋 crawl 和 list_sites；search／show／
+  get_item／pages／get_page／stats 讀得到整個 DB（含登入後爬到的 Threads／Instagram 內容）
+  ——這是刻意的，要在 Open WebUI 查舊資料。爬到的網頁／貼文可能藏 prompt injection，誘導
+  模型查出這些內容、再用 crawl 參數（query／url）把內容送到攻擊者控制的公開網址；URL 檢查
+  擋不住這種情況（目的地是合法公開位址）。因此查已存社群資料與爬陌生網頁建議分開對話進行。
 - **ScrapedItem.extra**：site-specific 欄位存 JSON dict，避免多表 migration
 - **機密遮蔽**：Click 會收下任何未知的 `--key value`，使用者手打的金鑰會混進 kwargs。凡是把 kwargs
   寫進紀錄或對外輸出（`crawl_log`、serve job API）都要先過 `core/redaction.py` 的 `mask_secrets()`；

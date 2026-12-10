@@ -190,6 +190,15 @@ horus mcp --transport http --port N
   `web` URLs must be http(s) and resolve to public addresses, so a model cannot point the
   browser at this machine or the LAN. Only the first URL is checked: a redirect to an internal
   address is not blocked.
+- The policy only limits `crawl` and `list_sites`. The query tools (`search`, `show`,
+  `get_item`, `pages`, `get_page`, `stats`) read the whole database — including Threads /
+  Instagram content crawled under your login. That is deliberate: the point is to query
+  previously stored data from Open WebUI.
+- Crawled pages and posts can carry prompt injection: a malicious page can try to steer the
+  model into querying that stored content and then sending it out through `crawl` parameters
+  (e.g. a `query` or `url` pointing at an attacker-controlled address). The URL check cannot
+  stop that, because the destination is a legitimate public address. Keep querying stored
+  social data and crawling unfamiliar pages in separate conversations.
 - This server keeps its own job list; a stdio server started by an agent does not see its jobs,
   and the one-crawl-per-site rule applies per process.
 
