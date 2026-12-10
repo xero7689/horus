@@ -9,6 +9,7 @@ from horus.config import Settings
 from horus.core.jobs import CrawlJob, JobManager
 from horus.core.scraper import BaseScraper
 from horus.core.storage import HorusStorage
+from horus.mcp.guarded_scraper import PublicOnlyScraper
 from horus.mcp.policy import UNRESTRICTED, CrawlPolicy
 
 MAX_FINISHED_JOBS = 50
@@ -51,9 +52,12 @@ def create_state(
     settings: Settings,
     *,
     storage_factory: Callable[[], HorusStorage] | None = None,
-    scraper_cls: type[BaseScraper] = BaseScraper,
+    scraper_cls: type[BaseScraper] | None = None,
     policy: CrawlPolicy = UNRESTRICTED,
 ) -> McpState:
+    # Derived from the policy so a guarded transport cannot end up with a browser
+    # that follows redirects into the LAN.
+    scraper_cls = scraper_cls or (PublicOnlyScraper if policy.guard_urls else BaseScraper)
     factory = storage_factory or (lambda: HorusStorage(settings.resolved_db_path))
     return McpState(
         settings=settings,

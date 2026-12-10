@@ -31,6 +31,8 @@ src/horus/
 │   ├── http.py         # run_http / build_http_app（只綁 127.0.0.1、Bearer token、Host 白名單加 host.docker.internal）
 │   ├── policy.py       # CrawlPolicy：UNRESTRICTED（stdio）/ HTTP_POLICY（只開 ddg/serper/web、wait 上限 120、檢查 URL）
 │   ├── url_guard.py    # ensure_public_url：解析後的位址必須是公開位址（擋 loopback/私網/CGNAT/link-local）
+│   ├── public_proxy.py # PublicOnlyProxy：本機 forward proxy，只連公開位址
+│   ├── guarded_scraper.py # PublicOnlyScraper：瀏覽器流量全走 PublicOnlyProxy（HTTP 模式用）
 │   ├── state.py        # McpState（共用 storage + JobManager + 同站一次一個 + policy）、job_payload
 │   ├── tools_query.py  # list_sites, search, show, get_item, pages, get_page, stats
 │   ├── tools_crawl.py  # crawl（等 wait_seconds 後轉背景）, crawl_status, crawl_cancel
@@ -134,7 +136,10 @@ horus mcp --transport http                       # streamable HTTP，127.0.0.1:4
   檢查且只放行 loopback 名稱，所以 `http.py` 自己傳 `TransportSecuritySettings` 加上
   `host.docker.internal:*`。crawl 走 `HTTP_POLICY`：只開不用登入的 ddg/serper/web、另一份精簡
   schema（沒有 user/mode/since/with_comments）、`wait_seconds` 上限 120（Open WebUI 的 httpx 讀取逾時
-  300 秒）、`url` 先過 `ensure_public_url`（只檢查第一個網址，redirect 到內網擋不到）。
+  300 秒）、`url` 先過 `ensure_public_url`（只看第一個網址，用來早點回清楚的錯誤）。
+  瀏覽器用 `PublicOnlyScraper`：全部流量走 `PublicOnlyProxy`，每次連線都解析、檢查、再連到同一個 IP，
+  所以轉址、子資源、DNS rebinding 都到不了內網。Playwright 的 `route` 看不到轉址後的請求，別改用它。
+  `create_state` 依 `policy.guard_urls` 選 scraper；stdio 仍用 `BaseScraper`
   `stateless_http=True`：Open WebUI 每次聊天請求都重連，job 狀態放在程序層級的 McpState
 - **HTTP 模式的查詢工具不受 policy 限制**：policy 只擋 crawl 和 list_sites；search／show／
   get_item／pages／get_page／stats 讀得到整個 DB（含登入後爬到的 Threads／Instagram 內容）

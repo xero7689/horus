@@ -1,7 +1,7 @@
 import asyncio
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
 from playwright.async_api import Browser, BrowserContext, Playwright, ViewportSize, async_playwright
 
@@ -21,9 +21,15 @@ class BaseBrowser:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
 
+    def _launch_options(self) -> dict[str, Any]:
+        """Extra `chromium.launch` arguments. Subclasses override."""
+        return {}
+
     async def __aenter__(self) -> Self:
         self._playwright = await async_playwright().start()
-        self._browser = await self._playwright.chromium.launch(headless=self._headless)
+        self._browser = await self._playwright.chromium.launch(
+            headless=self._headless, **self._launch_options()
+        )
         return self
 
     async def __aexit__(
