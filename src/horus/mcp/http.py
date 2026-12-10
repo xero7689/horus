@@ -30,7 +30,8 @@ _TRANSPORT_SECURITY = TransportSecuritySettings(
 )
 
 
-_NO_TOKEN = "HORUS_MCP_TOKEN is not set; the http transport refuses to run without it."
+# Error text, not a credential; bandit matches on the variable name.
+_NO_TOKEN = "HORUS_MCP_TOKEN is not set; the http transport refuses to run without it."  # nosec B105
 MIN_TOKEN_LENGTH = 32
 
 
