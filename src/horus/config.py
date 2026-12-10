@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -47,6 +48,9 @@ class Settings(BaseSettings):
 
     # Serper.dev Google Search API (env-only; never via CLI flag)
     serper_api_key: str | None = None
+
+    # Bearer token for `horus mcp --transport http` (env-only; never via CLI flag)
+    mcp_token: SecretStr | None = None
 
     # Browser behaviour
     headless: bool = True

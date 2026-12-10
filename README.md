@@ -82,7 +82,7 @@ horus export --site web --format markdown --output ./export/
 horus list-sites          # List all available adapters
 horus show --site threads # Display stored items
 horus stats               # Crawl statistics
-horus mcp                 # stdio MCP server for agents (see below)
+horus mcp                 # MCP server for agents: stdio, or --transport http (see below)
 ```
 
 ## MCP server
@@ -170,6 +170,38 @@ Known limitations:
 - Background crawls live inside the server process; they stop when the agent closes it.
 - Each agent starts its own server, so job ids are not shared between agents.
 
+### HTTP transport (Open WebUI and other network-only clients)
+
+Clients that cannot start a local process (Open WebUI in a container) connect over
+streamable HTTP:
+
+```bash
+echo "HORUS_MCP_TOKEN=$(openssl rand -hex 32)" >> ~/.horus/.env
+horus mcp --transport http            # http://127.0.0.1:47821/mcp
+horus mcp --transport http --port N
+```
+
+- Binds `127.0.0.1` only; there is no host option. A container reaches it at
+  `http://host.docker.internal:47821/mcp` (that Host header is allowed; others get 421).
+- Every request needs `Authorization: Bearer <HORUS_MCP_TOKEN>` (401 otherwise); the server
+  will not start without the token.
+- `crawl` is limited: only `ddg`, `serper` and `web`, no `user` / `mode` / `since` /
+  `with_comments` parameters, `wait_seconds` at most 120 (Open WebUI's read timeout is 300 s).
+  `web` URLs must be http(s) and resolve to public addresses, so a model cannot point the
+  browser at this machine or the LAN. Only the first URL is checked: a redirect to an internal
+  address is not blocked.
+- The policy only limits `crawl` and `list_sites`. The query tools (`search`, `show`,
+  `get_item`, `pages`, `get_page`, `stats`) read the whole database — including Threads /
+  Instagram content crawled under your login. That is deliberate: the point is to query
+  previously stored data from Open WebUI.
+- Crawled pages and posts can carry prompt injection: a malicious page can try to steer the
+  model into querying that stored content and then sending it out through `crawl` parameters
+  (e.g. a `query` or `url` pointing at an attacker-controlled address). The URL check cannot
+  stop that, because the destination is a legitimate public address. Keep querying stored
+  social data and crawling unfamiliar pages in separate conversations.
+- This server keeps its own job list; a stdio server started by an agent does not see its jobs,
+  and the one-crawl-per-site rule applies per process.
+
 ## Adding a New Site Adapter
 
 1. Create `src/horus/adapters/mysite.py`:
@@ -236,7 +268,7 @@ src/horus/
 ├── cli.py          # CLI entry point (Click)
 ├── config.py       # Settings (pydantic-settings)
 ├── models.py       # ScrapedItem, ScrapedPage, CrawlResult
-├── mcp/            # stdio MCP server (server, state, tools_query, tools_crawl, formatting)
+├── mcp/            # MCP server (server, http, state, policy, url_guard, tools_query, tools_crawl, formatting)
 ├── core/
 │   ├── browser.py  # Playwright lifecycle + login state
 │   ├── scraper.py  # Scroll + response intercept / page fetch

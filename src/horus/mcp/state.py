@@ -9,6 +9,7 @@ from horus.config import Settings
 from horus.core.jobs import CrawlJob, JobManager
 from horus.core.scraper import BaseScraper
 from horus.core.storage import HorusStorage
+from horus.mcp.policy import UNRESTRICTED, CrawlPolicy
 
 MAX_FINISHED_JOBS = 50
 
@@ -18,6 +19,7 @@ class McpState:
     settings: Settings
     storage: HorusStorage
     jobs: JobManager
+    policy: CrawlPolicy = UNRESTRICTED
 
     def running_job_for(self, site: str) -> CrawlJob | None:
         """MCP-only policy: one crawl per site (same login state, two browsers
@@ -50,6 +52,7 @@ def create_state(
     *,
     storage_factory: Callable[[], HorusStorage] | None = None,
     scraper_cls: type[BaseScraper] = BaseScraper,
+    policy: CrawlPolicy = UNRESTRICTED,
 ) -> McpState:
     factory = storage_factory or (lambda: HorusStorage(settings.resolved_db_path))
     return McpState(
@@ -61,6 +64,7 @@ def create_state(
             scraper_cls=scraper_cls,
             max_finished=MAX_FINISHED_JOBS,
         ),
+        policy=policy,
     )
 
 

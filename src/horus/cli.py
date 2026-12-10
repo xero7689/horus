@@ -559,12 +559,38 @@ def serve(host: str, port: int) -> None:
 
 
 @main.command("mcp")
-def mcp_server() -> None:
-    """Run the Horus MCP server over stdio (Claude Code, Codex, Gemini CLI, OpenCode)."""
-    # Lazy import keeps plain CLI startup free of the MCP SDK.
-    from horus.mcp.server import run_stdio
+@click.option(
+    "--transport",
+    type=click.Choice(["stdio", "http"]),
+    default="stdio",
+    show_default=True,
+    help="stdio for local agents; http serves 127.0.0.1:<port>/mcp (needs HORUS_MCP_TOKEN, "
+    "crawl limited to login-free sites).",
+)
+@click.option(
+    "--port",
+    type=click.IntRange(1, 65535),
+    default=None,
+    help="Port for --transport http (default 47821).",
+)
+def mcp_server(transport: str, port: int | None) -> None:
+    """Run the Horus MCP server over stdio (Claude Code, Codex, Gemini CLI, OpenCode)
+    or streamable HTTP on 127.0.0.1 (Open WebUI)."""
+    # Lazy imports keep plain CLI startup free of the MCP SDK.
+    if transport == "stdio":
+        if port is not None:
+            raise click.UsageError("--port only applies to --transport http.")
+        from horus.mcp.server import run_stdio
 
-    asyncio.run(run_stdio(_get_settings()))
+        asyncio.run(run_stdio(_get_settings()))
+        return
+
+    from horus.mcp.http import DEFAULT_PORT, MissingTokenError, run_http
+
+    try:
+        asyncio.run(run_http(_get_settings(), port=port or DEFAULT_PORT))
+    except MissingTokenError as e:
+        raise click.ClickException(str(e)) from e
 
 
 # ---------------------------------------------------------------------------

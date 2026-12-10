@@ -36,6 +36,7 @@ def register(server: MCPServer, state: McpState) -> None:
                     "params": crawl_params(cls()),
                 }
                 for cls in list_adapters()
+                if state.policy.allows(cls.site_id)
             ]
         }
 
