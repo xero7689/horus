@@ -200,6 +200,9 @@ class BaseScraper(BaseBrowser):
         unique_items.sort(key=lambda item: item.timestamp, reverse=True)
         return unique_items
 
+    def _check_loaded(self, page: Page) -> None:
+        """Called by scrape_page before extraction; raise to reject the page."""
+
     async def scrape_page(
         self,
         url: str,
@@ -238,6 +241,7 @@ class BaseScraper(BaseBrowser):
                     await asyncio.sleep(1)  # let DOM settle after script
                 except Exception:
                     pass  # script failure is non-fatal
+            self._check_loaded(page)
             title = await page.title()
             if content_script:
                 try:

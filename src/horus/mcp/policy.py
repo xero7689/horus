@@ -22,7 +22,8 @@ class CrawlPolicy:
     """Sites `list_sites` shows and `crawl` accepts; None = every registered site."""
     max_wait_seconds: float
     guard_urls: bool
-    """Reject `url` values that are not http(s) or resolve to a non-public address."""
+    """Reject `url` values that are not http(s) or resolve to a non-public address, and
+    crawl with PublicOnlyScraper so redirects and subresources cannot reach one either."""
 
     @property
     def restricted(self) -> bool:

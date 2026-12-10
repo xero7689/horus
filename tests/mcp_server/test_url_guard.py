@@ -53,6 +53,12 @@ async def test_rejects_non_public_addresses(addr: str) -> None:
         await ensure_public_url("http://some.host/", resolve=_resolver(addr))
 
 
+@pytest.mark.parametrize("addr", ["224.0.0.1", "ff02::1", "fec0::1"])
+async def test_rejects_multicast_and_site_local(addr: str) -> None:
+    with pytest.raises(ValueError, match="not a public address"):
+        await ensure_public_url("http://a.example/", resolve=_resolver(addr))
+
+
 async def test_rejects_when_any_resolved_address_is_private() -> None:
     with pytest.raises(ValueError, match="not a public address"):
         await ensure_public_url(
