@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,6 +21,11 @@ def env_files() -> tuple[Path, Path]:
     base_dir = os.environ.get("HORUS_BASE_DIR")
     base = Path(base_dir).expanduser() if base_dir else Path.home() / ".horus"
     return (base / ".env", Path(".env"))
+
+
+def env_files_label() -> str:
+    """The searched `.env` files joined for a "key not found in ..." message."""
+    return " or ".join(str(path) for path in env_files())
 
 
 class Settings(BaseSettings):
@@ -42,6 +48,9 @@ class Settings(BaseSettings):
 
     # Serper.dev Google Search API (env-only; never via CLI flag)
     serper_api_key: str | None = None
+
+    # Bearer token for `horus mcp --transport http` (env-only; never via CLI flag)
+    mcp_token: SecretStr | None = None
 
     # Browser behaviour
     headless: bool = True

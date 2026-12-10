@@ -60,3 +60,14 @@ def resolve_crawl_plan(
         state_path=state_path,
         login_state_missing=login_state_missing,
     )
+
+
+def resolve_search_site(settings: Settings) -> str:
+    """Pick the default search engine when a crawl omits `site`.
+
+    serper (real Google results) when ``HORUS_SERPER_API_KEY`` is set, otherwise
+    ddg (free, no key). Decision #156. The fallback only applies to the
+    no-`site` default path: an explicit ``serper`` request still raises its
+    clean missing-key error rather than silently downgrading to ddg.
+    """
+    return "serper" if settings.serper_api_key else "ddg"

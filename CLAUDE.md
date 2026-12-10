@@ -26,9 +26,14 @@ src/horus/
 │   ├── jobs.py         # JobManager（背景爬取工作；serve 的 CrawlerManager 包在外層只做 SSE；serve/mcp 使用）
 │   ├── dates.py        # parse_since（cli/serve/mcp 共用，raises ValueError）
 │   └── storage.py      # HorusStorage（SQLite + FTS5；items + pages 兩張表）
-├── mcp/                # `horus mcp`：stdio MCP server（官方 SDK v2 MCPServer）
+├── mcp/                # `horus mcp`：MCP server（官方 SDK v2 MCPServer），stdio 或 streamable HTTP
 │   ├── server.py       # build_server / run_stdio（disable_stdin → 跑 stdio → finally 取消背景工作）
-│   ├── state.py        # McpState（共用 storage + JobManager + 同站一次一個）、job_payload
+│   ├── http.py         # run_http / build_http_app（只綁 127.0.0.1、Bearer token、Host 白名單加 host.docker.internal）
+│   ├── policy.py       # CrawlPolicy：UNRESTRICTED（stdio）/ HTTP_POLICY（只開 ddg/serper/web、wait 上限 120、檢查 URL）
+│   ├── url_guard.py    # ensure_public_url：解析後的位址必須是公開位址（擋 loopback/私網/CGNAT/link-local）
+│   ├── public_proxy.py # PublicOnlyProxy：本機 forward proxy，只連公開位址
+│   ├── guarded_scraper.py # PublicOnlyScraper：瀏覽器流量全走 PublicOnlyProxy（HTTP 模式用）
+│   ├── state.py        # McpState（共用 storage + JobManager + 同站一次一個 + policy）、job_payload
 │   ├── tools_query.py  # list_sites, search, show, get_item, pages, get_page, stats
 │   ├── tools_crawl.py  # crawl（等 wait_seconds 後轉背景）, crawl_status, crawl_cancel
 │   └── formatting.py   # model → JSON dict（文字預覽截斷、crawl 參數改名）
@@ -74,6 +79,8 @@ horus crawl web --url https://example.com --output ./pages/   # 同時輸出 .md
 horus crawl web --url-list urls.txt --output ./pages/          # 批次爬取
 horus crawl serper --query "fastapi tutorial" --limit 10   # 1 credit/查（Serper API，需金鑰）
 horus crawl serper --query "..." --limit 30 --gl tw --hl zh-tw   # >10 筆 = 2 credits/查
+horus crawl --query "python" --stdout                       # 省略 site → 預設引擎（有 key serper、無 key ddg），limit 預設 10
+printf "python\nfastapi\n" | horus crawl --stdout            # 同上，stdin 多 query 一行一個
 horus list-sites                                 # 列出可用 adapters
 horus show --site threads --limit 20             # 顯示已儲存 items
 horus pages --site web --limit 10                # 顯示已儲存 pages
@@ -83,6 +90,7 @@ horus export --site threads --format csv -o out.csv
 horus export --site web --format markdown --output ./export/  # 從 DB 匯出 .md 檔
 horus stats                                      # 統計資訊
 horus mcp                                        # stdio MCP server，給 agent 用
+horus mcp --transport http                       # streamable HTTP，127.0.0.1:47821/mcp，需 HORUS_MCP_TOKEN（給 Open WebUI）
 ```
 
 ## 開發規範
@@ -122,7 +130,27 @@ horus mcp                                        # stdio MCP server，給 agent 
   stdio 紀律：stdin 由 `disable_stdin()` 關閉（adapter 不會把協定訊息當 URL 清單讀）；MCP 路徑上
   沒有任何輸出寫到 stdout，stdout 只放協定訊息（只有 login 會 print 到 stdout，MCP 不開放 login）。
   背景工作跟著 server 程序，agent 關掉就中斷
+- **MCP HTTP 模式（`horus mcp --transport http`）**：給起不了本機程序的 client（OrbStack 容器裡的
+  Open WebUI 經 `host.docker.internal` 連進來）。寫死綁 127.0.0.1、沒有 host 選項；缺
+  `HORUS_MCP_TOKEN` 就拒絕啟動，每個請求都要 Bearer token。SDK 綁 127.0.0.1 會自動開 DNS rebinding
+  檢查且只放行 loopback 名稱，所以 `http.py` 自己傳 `TransportSecuritySettings` 加上
+  `host.docker.internal:*`。crawl 走 `HTTP_POLICY`：只開不用登入的 ddg/serper/web、另一份精簡
+  schema（沒有 user/mode/since/with_comments）、`wait_seconds` 上限 120（Open WebUI 的 httpx 讀取逾時
+  300 秒）、`url` 先過 `ensure_public_url`（只看第一個網址，用來早點回清楚的錯誤）。
+  瀏覽器用 `PublicOnlyScraper`：全部流量走 `PublicOnlyProxy`，每次連線都解析、檢查、再連到同一個 IP，
+  連上後再拒絕本機位址與同一個 IPv6 /64（區網設備也有公開 IPv6），所以轉址、子資源、DNS rebinding
+  都到不了內網；擋不到的是從內部連路由器自己的 WAN IP。Playwright 的 `route` 看不到轉址後的請求，別改用它。
+  `create_state` 依 `policy.guard_urls` 選 scraper；stdio 仍用 `BaseScraper`
+  `stateless_http=True`：Open WebUI 每次聊天請求都重連，job 狀態放在程序層級的 McpState
+- **HTTP 模式的查詢工具不受 policy 限制**：policy 只擋 crawl 和 list_sites；search／show／
+  get_item／pages／get_page／stats 讀得到整個 DB（含登入後爬到的 Threads／Instagram 內容）
+  ——這是刻意的，要在 Open WebUI 查舊資料。爬到的網頁／貼文可能藏 prompt injection，誘導
+  模型查出這些內容、再用 crawl 參數（query／url）把內容送到攻擊者控制的公開網址；URL 檢查
+  擋不住這種情況（目的地是合法公開位址）。因此查已存社群資料與爬陌生網頁建議分開對話進行。
 - **ScrapedItem.extra**：site-specific 欄位存 JSON dict，避免多表 migration
+- **機密遮蔽**：Click 會收下任何未知的 `--key value`，使用者手打的金鑰會混進 kwargs。凡是把 kwargs
+  寫進紀錄或對外輸出（`crawl_log`、serve job API）都要先過 `core/redaction.py` 的 `mask_secrets()`；
+  傳給 adapter 的 kwargs 保持原值。目前的輸出點：`orchestrator._run_http` 的 `log_crawl`、`CrawlJob.to_dict()`
 - **response_filter 簽名**：`(url: str, body: dict) -> bool`，雙重過濾（URL pattern + body 結構）
 - **State 儲存**：`~/.horus/states/<site_id>.json`，per-site Playwright storage_state
 - **FTS5 trigram**：支援中文搜尋，短查詢（<3字）自動 fallback LIKE
@@ -146,6 +174,7 @@ HORUS_SCROLL_DELAY_MAX=8.0
 HORUS_REQUEST_JITTER=2.0
 HORUS_MAX_PAGES=50
 HORUS_SERPER_API_KEY=...        # Serper.dev Google Search API key（env-only）
+HORUS_MCP_TOKEN=...             # `horus mcp --transport http` 的 Bearer token（env-only，沒設就不啟動）
 ```
 
 ## 開發指令
@@ -251,6 +280,12 @@ uv run horus --help                    # 確認 CLI 可用
   `--limit` 預設是 **50**，裸跑 `crawl serper --query X` 會請求 `num=50` → **每查吃 2 credits**。
   要省成本請帶 `--limit 10`（adapter 在 `num>10` 時也印 stderr 警告）
 - **單次請求不跨頁**：拿單次 `num`（10–100），>100 直接 clamp 到 100
+- **預設搜尋引擎（省略 `site`，只有 CLI 與 MCP；serve 的 `POST /crawl` 仍須指定 site）**：
+  未指定 site 時走預設搜尋——有 `HORUS_SERPER_API_KEY` 走 serper、無 key fallback ddg
+  （CLI 會在 stderr 說明沒找到金鑰）；此路徑 `--limit` 預設 **10**（serper 1 credit、ddg 每查最多 10 筆），
+  明確指定 site（含明確 `serper`）維持 **50**。fallback 只套在省略 site 的預設路徑，明確 `serper`
+  無 key 仍報錯。省略 site 一定要給 query：CLI 用 `--query` 或 stdin；MCP 只給 url／user 會直接報錯要求指定 site。
+  CLI 的 site 要寫在最前面：`crawl --query x serper` 報 usage error，不會默默把 `serper` 丟掉改走預設引擎
 - extra 欄位：`query`, `rank`, `snippet`, `date`, `gl`, `hl`
 - 結果品質可用 `src/horus/serp_eval.py`（overlap@k + RBO + `normalize_url`，純函式有單元測試）
   配合 `scripts/validate_serper.py`（gitignored 本機工具）比對「瀏覽器 Google vs serper」

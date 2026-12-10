@@ -7,7 +7,7 @@ import pytest
 
 from horus.adapters.base import SiteAdapter
 from horus.config import Settings
-from horus.core.crawl_plan import resolve_crawl_plan
+from horus.core.crawl_plan import resolve_crawl_plan, resolve_search_site
 
 
 class _Intercept(SiteAdapter):
@@ -87,3 +87,13 @@ def test_use_saved_state_false_never_reports_missing(registry: None, tmp_path: P
     )
     assert plan.state_path is None
     assert plan.login_state_missing is False
+
+
+def test_resolve_search_site_uses_serper_when_key_set(tmp_path: Path) -> None:
+    s = _settings(tmp_path)
+    s.serper_api_key = "k"
+    assert resolve_search_site(s) == "serper"
+
+
+def test_resolve_search_site_falls_back_to_ddg_without_key(tmp_path: Path) -> None:
+    assert resolve_search_site(_settings(tmp_path)) == "ddg"

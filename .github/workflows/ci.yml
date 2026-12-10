@@ -31,7 +31,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright 1.58 has no Chromium for ubuntu-latest (26.04)
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -41,6 +41,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync
+      - run: uv run playwright install --with-deps chromium
       - run: uv run pytest tests/ -v --cov=horus --cov-report=xml
       - uses: codecov/codecov-action@v5
         with:

@@ -10,9 +10,9 @@ from rich.console import Console
 from rich.table import Table
 
 from horus.adapters import get_adapter, list_adapters
-from horus.config import Settings
+from horus.config import Settings, env_files_label
 from horus.core.browser import BaseBrowser
-from horus.core.crawl_plan import resolve_crawl_plan
+from horus.core.crawl_plan import resolve_crawl_plan, resolve_search_site
 from horus.core.dates import parse_since
 from horus.core.orchestrator import CrawlOrchestrator, CrawlOutcome
 from horus.core.scraper import BaseScraper
@@ -41,21 +41,36 @@ def _parse_since(since_str: str | None) -> datetime | None:
 
 
 def _parse_extra_args(extra_args: tuple[str, ...]) -> dict[str, str]:
-    """Parse --key value pairs from extra_args tuple."""
+    """Parse `--key value`, `--key=value` and bare `--flag` tokens into kwargs.
+
+    A bare flag (followed by another `--` token or nothing) becomes `"true"`.
+    Extra leading dashes are dropped, so `---mode=x` reads as `--mode=x`.
+    Tokens that are neither an option nor its value are ignored.
+    """
+    return _split_extra_args(extra_args)[0]
+
+
+def _split_extra_args(extra_args: tuple[str, ...]) -> tuple[dict[str, str], list[str]]:
+    """Like `_parse_extra_args`, but also return the ignored stray tokens."""
     result: dict[str, str] = {}
-    it = iter(extra_args)
-    for token in it:
-        if token.startswith("--"):
-            key = token.lstrip("-").replace("-", "_")
-            try:
-                value = next(it)
-                if not value.startswith("--"):
-                    result[key] = value
-                else:
-                    result[key] = "true"
-            except StopIteration:
-                result[key] = "true"
-    return result
+    strays: list[str] = []
+    i = 0
+    while i < len(extra_args):
+        token = extra_args[i]
+        i += 1
+        if not token.startswith("--"):
+            strays.append(token)
+            continue
+        name, sep, value = token.lstrip("-").partition("=")
+        key = name.replace("-", "_")
+        if sep:
+            result[key] = value
+        elif i < len(extra_args) and not extra_args[i].startswith("--"):
+            result[key] = extra_args[i]
+            i += 1
+        else:
+            result[key] = "true"
+    return result, strays
 
 
 @click.group()
@@ -112,16 +127,17 @@ async def _login(site: str, output_override: str | None) -> None:
 
 
 @main.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
-@click.argument("site")
+@click.argument("site", required=False, default=None)
 @click.option(
     "--since", "-s", default=None, help="Only fetch items newer than this date (YYYY-MM-DD)"
 )  # noqa: E501
 @click.option(
     "--limit",
     "-n",
-    default=50,
+    default=None,
     type=click.IntRange(min=0),
-    help="Max items per target (0 = unlimited)",
+    help="Max items per target (0 = unlimited). Default 10 for a bare search "
+    "(no site), 50 otherwise.",
 )
 @click.option("--no-state", is_flag=True, help="Ignore saved login state")
 @click.option(
@@ -130,9 +146,9 @@ async def _login(site: str, output_override: str | None) -> None:
 @click.option("--stdout", is_flag=True, help="Print results as JSONL to stdout")
 @click.argument("extra_args", nargs=-1, type=click.UNPROCESSED)
 def crawl(
-    site: str,
+    site: str | None,
     since: str | None,
-    limit: int,
+    limit: int | None,
     no_state: bool,
     output: str | None,
     stdout: bool,
@@ -140,15 +156,35 @@ def crawl(
 ) -> None:  # noqa: E501
     """Crawl a site using its adapter.
 
+    Omit the site to search the web: the default engine is serper (Google) when
+    HORUS_SERPER_API_KEY is set, else ddg (DuckDuckGo), with limit defaulting to
+    10 (one credit) on that path. The query comes from --query or stdin.
+
     Pass adapter-specific options after the site name:
 
     \b
+    horus crawl --query "python" --stdout
+    echo "python" | horus crawl --stdout
     horus crawl threads --user @someone
     horus crawl threads --user @someone --mode replies
     horus crawl web --url https://example.com --output ./pages/
     horus crawl ddg --query "python" --stdout | jq '.url'
     echo "https://example.com" | horus crawl web --stdout
     """
+    site = site or None  # an empty site (e.g. an unset "$SITE") means omitted
+    # Click workaround: with ignore_unknown_options a leading `--query X` lands in
+    # the positional site. No site name starts with "-", so hand it back.
+    if site is not None and site.startswith("-"):
+        extra_args = (site, *extra_args)
+        site = None
+        # A site written after the options (`--query x serper`) would otherwise
+        # be dropped and the request silently rerouted to the default engine.
+        _, strays = _split_extra_args(extra_args)
+        if strays:
+            raise click.UsageError(
+                f"Unexpected {strays[0]!r} after the options. "
+                "Put the site first: horus crawl <site> --query ..."
+            )
     asyncio.run(_crawl(site, since, limit, no_state, output, stdout, extra_args))
 
 
@@ -171,9 +207,9 @@ class _ConsoleReporter:
 
 
 async def _crawl(
-    site: str,
+    site: str | None,
     since_str: str | None,
-    limit: int,
+    limit: int | None,
     no_state: bool,
     output: str | None,
     emit_stdout: bool,
@@ -183,6 +219,17 @@ async def _crawl(
     storage = _get_storage(settings)
 
     kwargs = _parse_extra_args(extra_args)
+    # A bare search (no site) routes to the default engine: serper when a key is
+    # set, else ddg. limit defaults to 10 on that path (one credit), 50 otherwise.
+    site_omitted = site is None
+    site = site or resolve_search_site(settings)
+    if site_omitted and site == "ddg":
+        console.print(
+            f"[dim]No HORUS_SERPER_API_KEY in the process env, {env_files_label()}; "
+            "searching with ddg.[/dim]"
+        )
+    if limit is None:
+        limit = 10 if site_omitted else 50
     try:
         plan = resolve_crawl_plan(site, kwargs, settings, use_saved_state=not no_state)
     except ValueError as e:
@@ -512,12 +559,38 @@ def serve(host: str, port: int) -> None:
 
 
 @main.command("mcp")
-def mcp_server() -> None:
-    """Run the Horus MCP server over stdio (Claude Code, Codex, Gemini CLI, OpenCode)."""
-    # Lazy import keeps plain CLI startup free of the MCP SDK.
-    from horus.mcp.server import run_stdio
+@click.option(
+    "--transport",
+    type=click.Choice(["stdio", "http"]),
+    default="stdio",
+    show_default=True,
+    help="stdio for local agents; http serves 127.0.0.1:<port>/mcp (needs HORUS_MCP_TOKEN, "
+    "crawl limited to login-free sites).",
+)
+@click.option(
+    "--port",
+    type=click.IntRange(1, 65535),
+    default=None,
+    help="Port for --transport http (default 47821).",
+)
+def mcp_server(transport: str, port: int | None) -> None:
+    """Run the Horus MCP server over stdio (Claude Code, Codex, Gemini CLI, OpenCode)
+    or streamable HTTP on 127.0.0.1 (Open WebUI)."""
+    # Lazy imports keep plain CLI startup free of the MCP SDK.
+    if transport == "stdio":
+        if port is not None:
+            raise click.UsageError("--port only applies to --transport http.")
+        from horus.mcp.server import run_stdio
 
-    asyncio.run(run_stdio(_get_settings()))
+        asyncio.run(run_stdio(_get_settings()))
+        return
+
+    from horus.mcp.http import DEFAULT_PORT, MissingTokenError, run_http
+
+    try:
+        asyncio.run(run_http(_get_settings(), port=port or DEFAULT_PORT))
+    except MissingTokenError as e:
+        raise click.ClickException(str(e)) from e
 
 
 # ---------------------------------------------------------------------------
