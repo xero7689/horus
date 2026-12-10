@@ -9,6 +9,7 @@ the one connected to, so DNS rebinding has no second lookup to win.
 
 import asyncio
 import contextlib
+import ipaddress
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
@@ -24,8 +25,28 @@ _CONNECT_TIMEOUT = 10.0
 _HOP_HEADERS = (b"connection:", b"proxy-connection:", b"proxy-authorization:", b"keep-alive:")
 
 
+def on_own_network(local: str, peer: str) -> bool:
+    """True if `peer` is this machine or, for IPv6, in the same /64.
+
+    IPv6 hosts on a LAN have globally routable addresses, so "is public" alone would
+    let a page reach this machine's and its neighbours' services.
+    """
+    a = ipaddress.ip_address(local.split("%", 1)[0])
+    b = ipaddress.ip_address(peer.split("%", 1)[0])
+    if a == b:
+        return True
+    if not (isinstance(a, ipaddress.IPv6Address) and isinstance(b, ipaddress.IPv6Address)):
+        return False
+    return int(a) >> 64 == int(b) >> 64
+
+
 async def _open(addr: str, port: int) -> Streams:
-    return await asyncio.open_connection(addr, port)
+    reader, writer = await asyncio.open_connection(addr, port)
+    local, peer = writer.get_extra_info("sockname")[0], writer.get_extra_info("peername")[0]
+    if on_own_network(local, peer):
+        writer.transport.abort()
+        raise NonPublicHostError(f"{addr} is on this machine's own network")
+    return reader, writer
 
 
 async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -68,8 +89,9 @@ class PublicOnlyProxy:
         task.add_done_callback(self._tasks.discard)
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        # Any failure closes the connection without a response, so the browser reports
-        # a load error instead of rendering a proxy-made page as site content.
+        # Refusals and failures alike close the connection without a response: the
+        # browser reports a load error instead of rendering a proxy-made page as site
+        # content, and a page cannot tell an internal hostname from a missing one.
         try:
             await self._serve(reader, writer)
         except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
@@ -88,16 +110,11 @@ class PublicOnlyProxy:
 
         try:
             addrs = await resolve_public(parts.hostname, self._resolve)
+            port = parts.port or (443 if tunnel else 80)
+            up_reader, up_writer = await self._connect_any(addrs, port)
         except NonPublicHostError:
             self.blocked.add(parts.hostname)
-            # 204 makes the browser abandon a navigation and stay on the current page.
-            # A tunnel has no such reply; the refusal surfaces as a load error.
-            status = b"403 Forbidden" if tunnel else b"204 No Content"
-            writer.write(b"HTTP/1.1 " + status + b"\r\nConnection: close\r\n\r\n")
-            await writer.drain()
-            return
-
-        up_reader, up_writer = await self._connect_any(addrs, parts.port or (443 if tunnel else 80))
+            raise
         try:
             if tunnel:
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -110,7 +127,9 @@ class PublicOnlyProxy:
                 up_writer.write(b"\r\n".join(lines) + b"\r\n\r\n")
             await self._relay((reader, writer), (up_reader, up_writer))
         finally:
-            up_writer.close()
+            # Not close(): it waits for unsent data, so a server that never reads
+            # would keep the socket open long after the crawl.
+            up_writer.transport.abort()
 
     async def _connect_any(self, addrs: list[str], port: int) -> Streams:
         error: OSError = OSError("no addresses")

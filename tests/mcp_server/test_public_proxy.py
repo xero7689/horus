@@ -8,6 +8,7 @@ import asyncio
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
@@ -18,7 +19,7 @@ from horus.core.scraper import BaseScraper
 from horus.mcp import state as state_mod
 from horus.mcp.guarded_scraper import PublicOnlyScraper
 from horus.mcp.policy import HTTP_POLICY, UNRESTRICTED
-from horus.mcp.public_proxy import PublicOnlyProxy, Streams
+from horus.mcp.public_proxy import PublicOnlyProxy, Streams, on_own_network
 
 PUBLIC = "93.184.215.14"
 
@@ -156,10 +157,10 @@ async def test_refuses_non_public_hosts(
     proxy: PublicOnlyProxy, internal: Server, host: str
 ) -> None:
     target = f"{host}:{internal.port}".encode()
-    res = await _send(proxy, b"GET http://" + target + b"/ HTTP/1.1\r\nHost: x\r\n\r\n")
-    assert res.startswith(b"HTTP/1.1 204 ")
-    res = await _send(proxy, b"CONNECT " + target + b" HTTP/1.1\r\nHost: x\r\n\r\n")
-    assert res.startswith(b"HTTP/1.1 403 ")
+    # No response at all, same as an unresolvable name: a page must not be able to
+    # tell which internal hostnames exist.
+    assert await _send(proxy, b"GET http://" + target + b"/ HTTP/1.1\r\n\r\n") == b""
+    assert await _send(proxy, b"CONNECT " + target + b" HTTP/1.1\r\n\r\n") == b""
     assert internal.heads == []
     assert proxy.blocked == {host.strip("[]")}
 
@@ -187,6 +188,65 @@ async def test_connects_to_the_verified_address_not_the_name(public: Server) -> 
 async def test_failures_close_without_a_response(proxy: PublicOnlyProxy, raw: bytes) -> None:
     # Any response body would be rendered and stored as the site's content.
     assert await _send(proxy, raw) == b""
+
+
+@pytest.mark.parametrize(
+    ("local", "peer", "own"),
+    [
+        ("2001:db8:1:2::5", "2001:db8:1:2::5", True),  # this machine
+        ("2001:db8:1:2::5", "2001:db8:1:2:ffff::1", True),  # LAN neighbour
+        ("2001:db8:1:2::5", "2001:db8:1:3::1", False),
+        ("203.0.113.7", "203.0.113.7", True),
+        ("192.168.1.5", "93.184.215.14", False),
+    ],
+)
+def test_own_network(local: str, peer: str, own: bool) -> None:
+    assert on_own_network(local, peer) is own
+
+
+async def test_default_connector_refuses_this_machine(
+    internal: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Stands in for a global IPv6 address of this machine, which passes the public check.
+    monkeypatch.setattr("horus.mcp.url_guard._is_public", lambda _addr: True)
+    p = PublicOnlyProxy()
+    await p.start()
+    raw = f"GET http://127.0.0.1:{internal.port}/ HTTP/1.1\r\n\r\n".encode()
+    assert await _send(p, raw) == b""
+    await p.stop()
+    assert p.blocked == {"127.0.0.1"}
+    assert internal.heads == []
+
+
+async def test_upstream_that_never_reads_does_not_keep_its_socket() -> None:
+    upstream: list[asyncio.StreamWriter] = []
+
+    async def stall(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.transport.pause_reading()  # type: ignore[attr-defined]
+        await asyncio.sleep(30)
+
+    async def connect(_addr: str, _port: int) -> Streams:
+        streams = await asyncio.open_connection("127.0.0.1", port)
+        upstream.append(streams[1])
+        return streams
+
+    async def resolve(_host: str) -> list[str]:
+        return [PUBLIC]
+
+    srv = await asyncio.start_server(stall, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    p = PublicOnlyProxy(resolve=resolve, connect=connect)
+    await p.start()
+    _, writer = await asyncio.open_connection("127.0.0.1", int(p.url.rsplit(":", 1)[1]))
+    writer.write(b"POST http://a.test/ HTTP/1.1\r\n\r\n" + b"x" * 20_000_000)
+    await asyncio.sleep(0.5)
+    writer.transport.abort()
+    await p.stop()
+    await asyncio.sleep(0.1)
+    sock = upstream[0].get_extra_info("socket")
+    srv.close()
+    srv.close_clients()
+    assert sock.fileno() == -1
 
 
 async def test_stop_ends_open_connections(public: Server) -> None:
@@ -241,17 +301,27 @@ async def test_browser_server_redirect_to_internal_fails(
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
-async def test_browser_script_redirect_to_internal_never_arrives(
-    scraper: PublicOnlyScraper, public: Server, internal: Server, scheme: str
+@pytest.mark.parametrize("script", ["location='{}'", "setTimeout(()=>location='{}',50)"])
+async def test_browser_script_redirect_to_internal_fails_fast(
+    scraper: PublicOnlyScraper, public: Server, internal: Server, scheme: str, script: str
 ) -> None:
-    target = f"{scheme}://127.0.0.1:{internal.port}/"
-    public.routes["/"] = _html(f"ORIGINAL<script>setTimeout(()=>location='{target}',50)</script>")
-    if scheme == "http":  # 204: the browser stays on the public page
-        assert "ORIGINAL" in (await scraper.scrape_page("http://a.test/")).markdown
-    else:  # refused tunnel: Chromium's error page must not be stored
-        with pytest.raises(ValueError, match="not a public address: 127.0.0.1"):
-            await scraper.scrape_page("http://a.test/")
+    # Both before and after the page finished loading. Chromium's error page must not
+    # be stored, and the crawl must not sit out the 60 s navigation timeout.
+    code = script.format(f"{scheme}://127.0.0.1:{internal.port}/")
+    public.routes["/"] = _html(f"ORIGINAL<script>{code}</script>")
+    with pytest.raises(ValueError, match="not a public address: 127.0.0.1"):
+        await asyncio.wait_for(scraper.scrape_page("http://a.test/"), 25)
     assert internal.heads == []
+
+
+async def test_error_lists_only_a_few_blocked_hosts(
+    scraper: PublicOnlyScraper, public: Server
+) -> None:
+    public.routes["/"] = _redirect("http://127.0.0.1/")
+    scraper._proxy.blocked.update(f"h{i}.evil" for i in range(500))
+    with pytest.raises(ValueError, match="and 498 more") as info:
+        await scraper.scrape_page("http://a.test/")
+    assert len(str(info.value)) < 500
 
 
 async def test_browser_subresources_to_internal_never_arrive(
@@ -267,7 +337,15 @@ async def test_browser_subresources_to_internal_never_arrive(
     assert internal.heads == []
 
 
-async def test_browser_webrtc_sends_no_udp(scraper: PublicOnlyScraper, public: Server) -> None:
+class _FullChromium(PublicOnlyScraper):
+    """The binary HORUS_HEADLESS=false launches, still without a window."""
+
+    def _launch_options(self) -> dict[str, Any]:
+        return {**super()._launch_options(), "channel": "chromium"}
+
+
+@pytest.mark.parametrize("cls", [PublicOnlyScraper, _FullChromium])
+async def test_browser_webrtc_sends_no_udp(cls: type[PublicOnlyScraper], public: Server) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(("127.0.0.1", 0))
         udp.setblocking(False)
@@ -276,8 +354,8 @@ async def test_browser_webrtc_sends_no_udp(scraper: PublicOnlyScraper, public: S
             f"<script>const c=new RTCPeerConnection({{iceServers:[{{urls:'{stun}'}}]}});"
             "c.createDataChannel('x');c.createOffer().then(o=>c.setLocalDescription(o))</script>"
         )
-        await scraper.scrape_page("http://a.test/")
-        await asyncio.sleep(1)
+        async with cls(proxy=make_proxy(public)) as scraper:
+            await scraper.scrape_page("http://a.test/")
         with pytest.raises(BlockingIOError):
             udp.recv(2048)
 

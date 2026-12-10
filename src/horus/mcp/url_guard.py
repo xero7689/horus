@@ -42,7 +42,9 @@ def _is_public(addr: str) -> bool:
             ip = ip.ipv4_mapped
         elif ip in _NAT64:
             ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-    return ip.is_global
+    # is_global is also True for multicast and the deprecated fec0::/10 site-local range.
+    site_local = isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local
+    return ip.is_global and not ip.is_multicast and not site_local
 
 
 class NonPublicHostError(ValueError):

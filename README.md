@@ -189,7 +189,8 @@ horus mcp --transport http --port N
   `with_comments` parameters, `wait_seconds` at most 120 (Open WebUI's read timeout is 300 s).
   `web` URLs must be http(s) and resolve to public addresses, and all browser traffic goes
   through a built-in proxy that only connects to public addresses, so neither the model nor a
-  page (redirects, scripts, embedded resources) can reach this machine or the LAN.
+  page (redirects, scripts, embedded resources) can reach this machine or the LAN. Not
+  covered: a router that exposes its admin page on its public (WAN) address from inside.
 - The policy only limits `crawl` and `list_sites`. The query tools (`search`, `show`,
   `get_item`, `pages`, `get_page`, `stats`) read the whole database — including Threads /
   Instagram content crawled under your login. That is deliberate: the point is to query

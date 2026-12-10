@@ -138,7 +138,8 @@ horus mcp --transport http                       # streamable HTTP，127.0.0.1:4
   schema（沒有 user/mode/since/with_comments）、`wait_seconds` 上限 120（Open WebUI 的 httpx 讀取逾時
   300 秒）、`url` 先過 `ensure_public_url`（只看第一個網址，用來早點回清楚的錯誤）。
   瀏覽器用 `PublicOnlyScraper`：全部流量走 `PublicOnlyProxy`，每次連線都解析、檢查、再連到同一個 IP，
-  所以轉址、子資源、DNS rebinding 都到不了內網。Playwright 的 `route` 看不到轉址後的請求，別改用它。
+  連上後再拒絕本機位址與同一個 IPv6 /64（區網設備也有公開 IPv6），所以轉址、子資源、DNS rebinding
+  都到不了內網；擋不到的是從內部連路由器自己的 WAN IP。Playwright 的 `route` 看不到轉址後的請求，別改用它。
   `create_state` 依 `policy.guard_urls` 選 scraper；stdio 仍用 `BaseScraper`
   `stateless_http=True`：Open WebUI 每次聊天請求都重連，job 狀態放在程序層級的 McpState
 - **HTTP 模式的查詢工具不受 policy 限制**：policy 只擋 crawl 和 list_sites；search／show／
